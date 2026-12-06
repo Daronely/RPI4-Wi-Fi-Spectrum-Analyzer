@@ -69,16 +69,20 @@ void logger_log(log_level_t level, const char *file, int line,
  * Convenience macros
  * ------------------------------------------------------------------------- */
 
-#define LOG_DBG(fmt, ...) \
-    logger_log(LOG_DEBUG, __FILE__, __LINE__, fmt, ##__VA_ARGS__)
+/* Variadic with no named format, so a call with no arguments after the literal
+ * (LOG_ERR("literal")) is valid C99 and does not raise the pedantic warning
+ * "ISO C99 requires at least one argument for the ... in a variadic macro".
+ * ##__VA_ARGS__ only hid that on GNU compilers. */
+#define LOG_DBG(...) \
+    logger_log(LOG_DEBUG, __FILE__, __LINE__, __VA_ARGS__)
 
-#define LOG_INF(fmt, ...) \
-    logger_log(LOG_INFO,  __FILE__, __LINE__, fmt, ##__VA_ARGS__)
+#define LOG_INF(...) \
+    logger_log(LOG_INFO,  __FILE__, __LINE__, __VA_ARGS__)
 
-#define LOG_WRN(fmt, ...) \
-    logger_log(LOG_WARN,  __FILE__, __LINE__, fmt, ##__VA_ARGS__)
+#define LOG_WRN(...) \
+    logger_log(LOG_WARN,  __FILE__, __LINE__, __VA_ARGS__)
 
-#define LOG_ERR(fmt, ...) \
-    logger_log(LOG_ERROR, __FILE__, __LINE__, fmt, ##__VA_ARGS__)
+#define LOG_ERR(...) \
+    logger_log(LOG_ERROR, __FILE__, __LINE__, __VA_ARGS__)
 
 #endif /* WIFI_SPECTRUM_LOGGER_H */
