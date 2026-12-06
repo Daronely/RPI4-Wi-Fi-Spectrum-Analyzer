@@ -7,6 +7,14 @@ things). Each release's tag `vX.Y.Z` equals `project(VERSION)` in `CMakeLists.tx
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-06
+
+Adds host tests, hosted CI and a local QNX build and Pi smoke run, and makes the scanner fixed-rate
+with an asynchronous logger. Breaking for 0.2.0 users: scans now start every `-p` milliseconds
+(default 10 s, SCAN to SCAN) instead of 5 s after the previous scan ended, the logger drops lines
+rather than block when its ring is full, and `deploy.sh` and `measure-timing.sh` have no built-in
+Pi: provide it on the command line or as `WSA_PI` in `local.env`.
+
 ### Added
 - The project is licensed under the Apache License 2.0 (`LICENSE`, `NOTICE`). The README's License
   section covers the QNX software it's built with and the terms for prebuilt release binaries.
@@ -76,5 +84,6 @@ Brings the code in line with the QNX 8.0.5 Quick Start image for the RPi4 (io-so
 ### Removed
 - The vendored `include/wpa_ctrl.h` (hostap 2017), which shadowed the SDP's header.
 
-[Unreleased]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/compare/v0.2.0...v1.0.0
 [0.2.0]: https://github.com/omen-mali/RPI4-Wi-Fi-Spectrum-Analyzer/releases/tag/v0.2.0
