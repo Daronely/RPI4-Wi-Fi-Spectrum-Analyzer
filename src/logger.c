@@ -306,6 +306,7 @@ void logger_log(log_level_t level, const char *file, int line,
     /* Room for "\n"; mark truncation with "...". */
     if (len > sizeof(buf) - 2) {
         len = sizeof(buf) - 2;
+        /* NOLINTNEXTLINE(bugprone-not-null-terminated-result): buf is length-counted */
         memcpy(buf + len - 3, "...", 3);
     }
     buf[len++] = '\n';

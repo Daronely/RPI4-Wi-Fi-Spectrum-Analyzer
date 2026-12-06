@@ -1,7 +1,11 @@
 #!/bin/sh
-# Runs ON THE PI (QNX ksh). Captures analyzer logs for timing analysis.
+# Runs on the Pi (QNX ksh). Captures analyzer logs for timing analysis.
 #
-# Usage: sh measure-remote.sh [seconds_per_phase] [ncpu] [profile]
+# Usage: [WSA_IFACE=bcm0] [WSA_COUNTRY=XX] [WSA_RUN_ID=id] sh measure-remote.sh [seconds_per_phase] [ncpu] [profile]
+#
+# The app runs with "-i $WSA_IFACE" (default bcm0) and, when WSA_COUNTRY is
+# set, "-c $WSA_COUNTRY". Otherwise with its built-in country default.
+# scripts/measure-timing.sh passes both from local.env.
 #
 # Profiles (phase = name / CPU load / wpa_supplicant priority / app args):
 #   default   baseline        no load   (unchanged)  -
@@ -9,22 +13,24 @@
 #   followup  hr-idle         no load   (unchanged)  -T 1000
 #             hr-load         NCPU hogs (unchanged)  -T 1000
 #             hr-load-wpa14   NCPU hogs 14r          -T 1000
+#   smoke     smoke           no load   (unchanged)  -    (scripts/ci-local.sh)
 #
 # "NCPU hogs" are busy loops at the user's default priority (10 RR): below the
 # scanner (FIFO 15) and equal to the analyzer thread and wpa_supplicant (RR 10).
 # A changed wpa_supplicant priority is restored to WPA_DEFAULT_PRIO after the
 # phase and on any exit path.
 #
-# Output: ~/measure/<timestamp>/{env.txt,<phase>.log,<phase>.pidin.txt,...}
+# Output: ~/measure/<run>/{env.txt,<phase>.log,<phase>.pidin.txt,...}, where
+# <run> is WSA_RUN_ID (scripts/measure-timing.sh sets it) or a timestamp.
 
 DUR=${1:-600}
 NCPU=${2:-4}
 PROFILE=${3:-default}
 APP=$HOME/bin/wifi-analyzer
-APP_ARGS_BASE="-i bcm0 -c CA"
 WPA_NAME=wpa_supplicant-2.11
 WPA_DEFAULT_PRIO=10r
-OUT=$HOME/measure/$(date +%Y%m%d-%H%M%S)
+RUN_ID=${WSA_RUN_ID:-$(date +%Y%m%d-%H%M%S)}
+OUT=$HOME/measure/$RUN_ID
 LOADPIDS=""
 KEEPALIVE=""
 WPA_CHANGED=""
@@ -33,10 +39,13 @@ case "$DUR" in
     ''|*[!0-9]*) echo "error: seconds_per_phase must be an integer"; exit 2 ;;
 esac
 [ "$DUR" -ge 10 ] || { echo "error: seconds_per_phase must be >= 10"; exit 2; }
+case "$RUN_ID" in
+    ''|*[!0-9A-Za-z-]*) echo "error: WSA_RUN_ID must be letters, digits and '-'"; exit 2 ;;
+esac
 
 case "$PROFILE" in
-    default|followup) ;;
-    *) echo "error: unknown profile '$PROFILE' (default|followup)"; exit 2 ;;
+    default|followup|smoke) ;;
+    *) echo "error: unknown profile '$PROFILE' (default|followup|smoke)"; exit 2 ;;
 esac
 
 mkdir -p "$OUT" || exit 1
@@ -57,6 +66,9 @@ start_load() {
     done
 }
 stop_load() {
+    # LOADPIDS is a space-separated list (POSIX sh has no arrays), so it's
+    # split on purpose.
+    # shellcheck disable=SC2086
     [ -n "$LOADPIDS" ] && kill $LOADPIDS 2>/dev/null
     LOADPIDS=""
 }
@@ -102,6 +114,12 @@ set_wpa_prio "$WPA_DEFAULT_PRIO"
 run_phase() {
     name=$1; load=$2; wpa_prio=$3
     shift 3
+    # The app's arguments stay separate words and are never parsed by another
+    # shell, so nothing in WSA_IFACE or WSA_COUNTRY can run as root.
+    if [ -n "${WSA_COUNTRY:-}" ]; then
+        set -- -c "$WSA_COUNTRY" "$@"
+    fi
+    set -- -i "${WSA_IFACE:-bcm0}" "$@"
     echo ">> phase '$name' for ${DUR}s (load=$load wpa=$wpa_prio args='$*') ($(date))"
 
     if [ "$wpa_prio" != "-" ]; then
@@ -113,14 +131,22 @@ run_phase() {
         sleep 2
     fi
 
-    sudo -n sh -c "exec $APP $APP_ARGS_BASE $* >$OUT/$name.log 2>&1" &
+    # The log is written by this shell, so it belongs to the login user like
+    # the other files here.
+    # shellcheck disable=SC2024
+    sudo -n "$APP" "$@" >"$OUT/$name.log" 2>&1 &
     app=$!
     sleep 8
     # Thread priorities/policies as actually applied (e.g. 15f, 10r).
     # The app runs as root: pidin must too, or it sees only our own processes.
-    sudo -n pidin -p wifi_spectrum_analyzer >"$OUT/$name.pidin.txt" 2>&1
-    sudo -n pidin -p "$WPA_NAME" >>"$OUT/$name.pidin.txt" 2>&1
-    [ "$load" = 1 ] && sudo -n pidin >"$OUT/$name.system-pidin.txt" 2>&1
+    # The output files are written as the login user on purpose, so they stay
+    # ours to fetch and delete.
+    # shellcheck disable=SC2024
+    {
+        sudo -n pidin -p wifi_spectrum_analyzer >"$OUT/$name.pidin.txt" 2>&1
+        sudo -n pidin -p "$WPA_NAME" >>"$OUT/$name.pidin.txt" 2>&1
+        [ "$load" = 1 ] && sudo -n pidin >"$OUT/$name.system-pidin.txt" 2>&1
+    }
     sleep $((DUR - 8))
     sudo -n slay -Q -f -s SIGINT wifi_spectrum_analyzer >/dev/null 2>&1
     wait $app || true
@@ -139,6 +165,9 @@ case "$PROFILE" in
         run_phase hr-idle       0 -   -T 1000
         run_phase hr-load       1 -   -T 1000
         run_phase hr-load-wpa14 1 14r -T 1000
+        ;;
+    smoke)
+        run_phase smoke         0 -
         ;;
 esac
 

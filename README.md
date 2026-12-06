@@ -17,7 +17,7 @@ main.c                     Startup, signal handling, thread orchestration
   |
   +-- thread_manager.c     POSIX thread creation with RT scheduling attributes
   |
-  +-- logger.c             Thread-safe, priority-inherit mutex-protected logging
+  +-- logger.c             Asynchronous ring-buffer logging (writer thread)
   |
   +-- config.h             All constants, data structures, tunables
 ```
@@ -123,9 +123,12 @@ ls -l /var/run/wpa_supplicant/   # should contain the bcm0 control socket
 ### 3. Transfer the Binary
 
 ```bash
-scripts/deploy.sh                          # default target: qnxuser@qnx-wifi-analyzer.local
-scripts/deploy.sh qnxuser@<PI_IP>
+scripts/deploy.sh qnxuser@<PI_IP>          # or omit it and set WSA_PI in local.env
 ```
+
+Settings that belong to your setup (the Pi's address, the regulatory country, the SDP location) are
+read from `local.env` at the repo root, which git ignores, or from the file `WSA_LOCAL_ENV` names.
+Copy `local.env.example` to start one.
 
 This installs `~/bin/wifi_spectrum_analyzer`, a `~/bin/wifi-analyzer` launcher, and (for a dynamic
 build) `~/lib/libwpactrl-2.11.so.1`. Avoid `/tmp`: on this image it's `/data/tmp` and gets cleaned at boot.
@@ -165,33 +168,157 @@ The application logs to stderr. Press `Ctrl+C` to stop.
 | `Scan cycle overran its N ms period` | A scan took longer than `-p`. A full 2.4 + 5 GHz scan takes about 5 s (longer without `country=`), so keep the period well above that. |
 | `wpa_supplicant has no country set` | Add `country=CA` to `/boot/wpa_supplicant.conf` and reboot. |
 
+## Testing and CI
+
+### Host unit tests
+
+The portable core (every source except `main.c`) also builds for Linux, where CTest runs it
+against a link-time fake of libwpactrl (`tests/fakes/`) that replays recorded `SCAN_RESULTS` replies
+and scan events from `tests/fixtures/`. Nothing needs the Pi or the QNX SDP.
+
+```bash
+scripts/host-test.sh                 # gcc, no sanitizer
+scripts/host-test.sh clang asan      # [gcc|clang] [asan|tsan|none]
+python3 -m unittest discover -s tests/scripts   # the Python scripts, and the shell scripts against stubs
+```
+
+On Linux the build runs natively and needs cmake, ninja and the compiler. On macOS the script re-runs
+itself in the linux/amd64 build image (`docker/Containerfile`, without the SDP), because the host
+build needs `clock_nanosleep`, which macOS lacks. `tsan` only runs on native x86-64 Linux:
+ThreadSanitizer aborts under Rosetta, so it runs in the hosted CI. Each compiler and sanitizer pair
+builds in `build/host-<cc>-<san>/`.
+
+### Hosted CI (GitHub Actions)
+
+`.github/workflows/host.yml` runs on every push and on pull requests into `main` and `dev`:
+
+| Job | What it checks |
+| --- | --- |
+| `build-test` | the host tests with gcc and with clang |
+| `sanitizers` | clang with ASan+UBSan, and with TSan |
+| `static` | cppcheck on `src/`, and clang-tidy (`.clang-tidy`) on the host-build sources |
+| `scripts` | shellcheck on `scripts/*.sh`, and the Python tests (including `ci-local.sh`'s gates and the timing scripts' argument handling, run against stubs) |
+| `version` | on `v*` tags only: the tag must equal `project(VERSION)` in `CMakeLists.txt` |
+| `host` | passes only if all of the above did (this is the required check) |
+
+`codeql.yml` runs CodeQL on pull requests into `main` and weekly, and Dependabot keeps the
+SHA-pinned actions current.
+
+### QNX build and Pi smoke run (`ci-local.sh`)
+
+Hosted runners can't build for QNX (the SDP is licensed and x86-64 only) or reach the Pi, so
+`scripts/ci-local.sh` does both locally and posts the results as commit statuses via `gh`:
+
+```bash
+scripts/ci-local.sh                      # QNX build, then a 60 s smoke run on the Pi
+scripts/ci-local.sh --no-pi              # QNX build only
+scripts/ci-local.sh --pi qnxuser@<PI_IP> --seconds 120
+```
+
+It must run from a clean checkout of a commit that's on GitHub, and refuses otherwise. Setup-specific
+settings come from `local.env` (see `local.env.example`), and the pass limits are in
+`scripts/ci-thresholds.env`.
+
+| Status | Success means | Error means |
+| --- | --- | --- |
+| `qnx/build` | `scripts/qnx-build.sh clean` built the binary (size and warning count in the description) | `ci-local.sh` was interrupted |
+| `pi/smoke` | the app ran on the Pi with no ERROR lines, a clean shutdown, enough completed scans at the period it logged, logged wake latency with p99 under the limit, and at least one AP (`scripts/smoke-check.py`) | the Pi was unreachable, or the run timed out or didn't come back complete, which isn't a failed build |
+
+The full report (build output, the Pi's logs, the verdict) goes to `build/ci/<sha>/`. Nothing under
+`build/` is committed. A rerun on the same commit replaces the earlier Pi capture, so a verdict is
+always about this run. The Pi run may take `--seconds` plus `CI_PI_OVERHEAD` (in
+`scripts/ci-thresholds.env`) before it's stopped, and wpa_supplicant's priority is restored even then.
+
+`ci-local.sh` exits 0 when every check passed, or when the Pi was unreachable without `--release`. It
+exits:
+-  `1` when a check failed, the Pi run timed out or came back incomplete, or a status couldn't be
+posted to GitHub
+- `130` when interrupted, and with gh's status when publishing a release fails.
+
+`pi/smoke` is reported but not required, so a merge doesn't wait on the Pi being plugged in.
+
+### Releases
+
+Tag `main` with `vX.Y.Z`, equal to `project(VERSION)` in `CMakeLists.txt`, add a `## [X.Y.Z]` section
+to `CHANGELOG.md`, and push both. Then `scripts/ci-local.sh --release` builds the binary for that tag
+and attaches it to the GitHub Release as `wifi_spectrum_analyzer-vX.Y.Z-qnx800-aarch64le`, with the
+changelog section as its notes, and attaches the QNX demonstration EULA beside it (see
+[License](#license)). It publishes only a binary whose `pi/smoke` passed (or with `--no-pi`), and
+stops when the tag isn't the version it built. A release that already exists gets the notes and
+assets replaced.
+
+Add `--dry-run` to try any of this without touching GitHub: everything is built and run, but no
+status is posted and nothing is published. The script prints what it would post and leaves the
+release assets and notes in `build/ci/<sha>/`, and the commit and tag needn't be pushed yet.
+
+### Adding a test fixture
+
+Fixtures are committed, so they must not contain real network names, BSSIDs, IP or MAC addresses.
+Captures must be anonymized before they are added:
+
+```bash
+# on the Pi:  wpa_cli -i bcm0 scan_results > scan.txt
+scripts/anonymize.py scan scan.txt tests/fixtures/scan/<name>.txt
+scripts/anonymize.py log  run.log  tests/fixtures/timing/<name>.txt
+```
+
+BSSIDs and MACs become `02:00:00:xx:xx:xx` and SSIDs become `net-NN`, numbered in first-seen order,
+and the same input always gives the same output. In a log, SSIDs quoted inside event lines are
+replaced too: `ssid="..."`, `SSID "..."`, `SSID='...'` and `SSID '...'`, in any letter case and also
+after a word ending in `ssid` (`previous-ssid='...'`). Other forms aren't recognized, so check the
+result by eye before committing it.
+
 ## Project Structure
 
 ```
 .
 ├── CMakeLists.txt                    Top-level build configuration
 ├── cmake/
-│   └── qnx_aarch64.toolchain.cmake  Cross-compilation toolchain file
+│   └── qnx_aarch64.toolchain.cmake   Cross-compilation toolchain file
+│
 ├── docker/
 │   ├── Containerfile                 linux/amd64 QNX SDP build image (container/Docker)
 │   └── qnx-entrypoint.sh             Sources qnxsdp-env.sh inside the container
+│
+├── .github/                          Hosted CI (host.yml, codeql.yml) and Dependabot
+├── local.env.example                 Template for setup-specific settings (local.env)
+├── CHANGELOG.md                      Changes per release
+├── LICENSE                           Apache License 2.0
+├── NOTICE                            Copyright notice
 ├── scripts/
 │   ├── qnx-build.sh                  Cross-compile in the container
-│   └── deploy.sh                     Copy binary (+ libwpactrl) and launcher to the Pi
+│   ├── deploy.sh                     Copy binary (+ libwpactrl) and launcher to the Pi
+│   ├── host-test.sh                  Build and run the host unit tests
+│   ├── ci-local.sh                   QNX build + Pi smoke run, posted as commit statuses
+│   ├── ci-thresholds.env             Smoke-run pass limits
+│   ├── local-env.sh                  Loads local.env, validates setup values
+│   ├── measure-timing.sh             Timing capture on the Pi (runs measure-remote.sh there)
+│   ├── measure-remote.sh             The capture itself, run on the Pi
+│   ├── analyze-timing.py             Timing statistics from analyzer logs
+│   ├── smoke-check.py                Pass/fail verdict for a smoke-run log
+│   └── anonymize.py                  Anonymize captures before committing them as fixtures
+│
 ├── include/
 │   ├── config.h                      Constants, data types, tunables
 │   ├── wifi_scanner.h                Scanner module API
 │   ├── channel_analyzer.h            Analyzer module API
 │   ├── regdomain.h                   Country -> legal channel tables
+│   ├── scan_parse.h                  SCAN_RESULTS parsing
+│   ├── schedule.h                    Fixed-rate schedule maths
 │   ├── thread_manager.h              Thread lifecycle API
 │   └── logger.h                      Logging API
+│
 ├── src/
-│   ├── main.c                        Entry point, CLI (-i/-c), orchestration
+│   ├── main.c                        Entry point, CLI, orchestration
 │   ├── wifi_scanner.c                wpa_ctrl-based Wi-Fi scanning
 │   ├── channel_analyzer.c            Channel scoring and ranking
 │   ├── regdomain.c                   Built-in CA / US / world tables
+│   ├── scan_parse.c                  SCAN_RESULTS rows -> scan entries
+│   ├── schedule.c                    Next wake time and skipped slots
 │   ├── thread_manager.c              POSIX RT thread management
-│   └── logger.c                      Thread-safe logging
+│   └── logger.c                      Asynchronous ring-buffer logging
+│
+├── tests/                            Host unit tests, the fake libwpactrl, fixtures
 └── README.md                         This file
 ```
 
@@ -202,14 +329,13 @@ These practices are documented in code comments throughout the project:
 
 | Practice                   | Where                              | Why                                        |
 | -------------------------- | ---------------------------------- | ------------------------------------------ |
-| No malloc in RT paths      | wifi_scanner.c, channel_analyzer.c | Deterministic timing; malloc can block     |
+| No malloc in RT paths      | wifi_scanner.c, scan_parse.c, channel_analyzer.c | Deterministic timing (malloc can block) |
 | PTHREAD_PRIO_INHERIT       | logger.c, main.c                   | Prevents priority inversion                |
-| PTHREAD_EXPLICIT_SCHED     | thread_manager.c                   | Ensures threads get the attributes you set |
+| PTHREAD_EXPLICIT_SCHED     | thread_manager.c                   | Ensures threads get the attributes they are set with |
 | clock_nanosleep(TIMER_ABSTIME) | wifi_scanner.c                 | Fixed-rate, drift-free scan schedule with overrun detection |
 | poll() on wpa_ctrl fd      | wifi_scanner.c                     | Event-driven scan completion, no polling quantization |
 | sigwait() pattern          | main.c                             | Safe signal handling in multithreaded apps |
-| Reentrant in-place parsing | wifi_scanner.c (`next_field`)      | Thread-safe, no allocation, keeps empty fields (hidden SSIDs) |
-| Check all return values    | All files                          | Robust error handling for RTOS reliability |
+| Reentrant in-place parsing | scan_parse.c (`next_field`)        | Thread-safe, no allocation, keeps empty fields (hidden SSIDs) |
 
 
 ## Extending the Project
@@ -220,3 +346,31 @@ These practices are documented in code comments throughout the project:
 - **REST/IPC interface**: Expose results via a QNX resource manager or a lightweight HTTP server for remote monitoring.
 - **More regulatory domains**: Add tables to `src/regdomain.c` (only CA, US and world are built in), or read them from wpa_supplicant at runtime.
 
+## License
+
+This repository's own code, scripts and docs are licensed under the [Apache License 2.0](LICENSE).
+See [NOTICE](NOTICE) for the copyright line.
+
+The software it's built with and runs on is not in this repository and is not covered by that
+license:
+
+- **QNX Software Development Platform 8.0.** Building needs the SDP (compiler, headers and
+  libraries), which is BlackBerry's software under its own license: a commercial license, or the
+  free non-commercial license from the QNX Everywhere program. It is not redistributed here, and must be acquired from QNX.
+- **Libraries the binary links.** QNX's C library and libsocket, and libwpactrl-2.11 from the SDP's
+  wpa_supplicant package. libwpactrl comes from the open-source hostap project (BSD license). The
+  build shipped in the SDP is delivered under the SDP's terms.
+- **The target.** Running the app needs a QNX Neutrino 8.0 image for the Raspberry Pi 4 (the QNX
+  Quick Start image), which has its own license.
+
+Apache-2.0 lets anyone use, change and redistribute this code, including commercial use. Building or
+running it still needs a QNX license that fits the use: the non-commercial license doesn't cover
+commercial development or products.
+
+**Prebuilt binaries.** Binaries attached to GitHub Releases are built with a non-commercial QNX
+license. That license allows sharing them only as demonstrations for non-commercial evaluation,
+with the recipient accepting its demonstration EULA, so each release carries that EULA as
+`QNX-DEMO-EULA.txt`. They aren't meant for redistribution or commercial use; for that, build your own
+under your own QNX license. To publish releases, set `WSA_QNX_DEMO_EULA` in `local.env` to a text
+copy of the demonstration EULA (Exhibit B of the QNX Development License, Non-Commercial); see
+`local.env.example`.

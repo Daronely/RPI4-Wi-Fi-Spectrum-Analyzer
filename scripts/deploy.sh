@@ -6,14 +6,19 @@
 # dynamically linked build needs libwpactrl-2.11.so.1 next to it (~/lib).
 #
 # Usage:
-#   scripts/deploy.sh [user@host]      (default: qnxuser@qnx-wifi-analyzer.local)
+#   scripts/deploy.sh [user@host]      (default: WSA_PI from local.env)
 # Then on the Pi:
-#   sudo ~/bin/wifi-analyzer [-i bcm0] [-c CA]
+#   sudo ~/bin/wifi-analyzer [-i bcm0] [-c <country>]
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SDP="${QNX_SDP_DIR:-$HOME/qnx800}"
-TARGET="${1:-qnxuser@qnx-wifi-analyzer.local}"
+# shellcheck source=scripts/local-env.sh
+. "$REPO/scripts/local-env.sh"
+wsa_load_local_env
+wsa_require_pi "${1:-}"
+TARGET="$PI"
+wsa_app_settings
+SDP="$(wsa_local_path "${QNX_SDP_DIR:-$HOME/qnx800}")"
 BUILD="$REPO/build/qnx"
 BIN="$BUILD/wifi_spectrum_analyzer"
 
@@ -33,7 +38,7 @@ LAUNCHER="$(mktemp)"
 trap 'rm -f "$LAUNCHER"' EXIT
 cat >"$LAUNCHER" <<'EOF'
 #!/bin/sh
-# Launcher installed by scripts/deploy.sh. Run as root: sudo ~/bin/wifi-analyzer [-i bcm0] [-c CA]
+# Launcher installed by scripts/deploy.sh. Run as root: sudo ~/bin/wifi-analyzer [-i bcm0] [-c <country>]
 # (sudo strips LD_LIBRARY_PATH, so it's set here, after privilege change.)
 here=$(cd "$(dirname "$0")" && pwd)
 LD_LIBRARY_PATH="$here/../lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -44,6 +49,8 @@ EOF
 echo ">> Deploying to $TARGET"
 ssh "${CM[@]}" "$TARGET" 'mkdir -p ~/bin ~/lib'
 scp "${CM[@]}" "$BIN" "$LAUNCHER" "$TARGET:bin/"
+# The launcher's name is taken here, on the client, by design.
+# shellcheck disable=SC2029
 ssh "${CM[@]}" "$TARGET" "mv ~/bin/$(basename "$LAUNCHER") ~/bin/wifi-analyzer && chmod 755 ~/bin/wifi-analyzer ~/bin/wifi_spectrum_analyzer"
 
 case "$WPALIB_HOST" in
@@ -64,4 +71,4 @@ case "$WPALIB_HOST" in
         ;;
 esac
 
-echo ">> Done. On the Pi:  sudo ~/bin/wifi-analyzer -i bcm0 -c CA"
+echo ">> Done. On the Pi:  sudo ~/bin/wifi-analyzer -i $WSA_IFACE${WSA_COUNTRY:+ -c $WSA_COUNTRY}"

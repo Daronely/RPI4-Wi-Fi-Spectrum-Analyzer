@@ -33,6 +33,9 @@ Makefile
 *.gcda
 *.gcov
 
+## Python bytecode (written by the tests in tests/scripts)
+__pycache__/
+
 ## Logs and temporary files
 *.log
 *.tmp
@@ -53,3 +56,6 @@ Makefile
 Thumbs.db
 ehthumbs.db
 desktop.ini
+
+## Setup-specific settings (see local.env.example)
+/local.env
