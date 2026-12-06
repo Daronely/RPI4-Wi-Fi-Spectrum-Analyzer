@@ -57,7 +57,7 @@ static const chan_range_t ranges_us[] = {
     { BAND_5_GHZ,   149, 165 },
 };
 
-#define RD(cc, tbl) { cc, tbl, sizeof(tbl) / sizeof(tbl[0]) }
+#define RD(cc, tbl) { cc, (tbl), sizeof(tbl) / sizeof((tbl)[0]) }
 
 static const regdomain_t regdomains[] = {
     RD("00", ranges_world),   /* must stay first: fallback */

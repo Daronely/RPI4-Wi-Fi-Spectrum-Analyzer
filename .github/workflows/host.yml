@@ -79,10 +79,9 @@ jobs:
           -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_C_COMPILER=clang -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
       - name: clang-tidy
-        run: >-
-          clang-tidy -p build/host-clang-none
-          src/channel_analyzer.c src/regdomain.c src/logger.c src/scan_parse.c
-          src/schedule.c src/wifi_scanner.c src/thread_manager.c
+        run: |
+          shopt -s extglob
+          clang-tidy -p build/host-clang-none src/!(main).c
 
   scripts:
     runs-on: ubuntu-24.04

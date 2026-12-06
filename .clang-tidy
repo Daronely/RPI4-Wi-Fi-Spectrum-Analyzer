@@ -1,5 +1,4 @@
 # clang-tidy for the host build (see the static job in .github/workflows/host.yml).
-# Only clang-analyzer findings fail the check, and the rest are reported.
 #
 # Excluded beyond the defaults:
 #   clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling
@@ -17,5 +16,5 @@ Checks: >-
   -cert-err33-c,
   -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
   -clang-analyzer-valist.Uninitialized
-WarningsAsErrors: 'clang-analyzer-*'
+WarningsAsErrors: '*'
 HeaderFilterRegex: '.*/include/.*'

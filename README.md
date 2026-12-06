@@ -17,7 +17,7 @@ main.c                     Startup, signal handling, thread orchestration
   |
   +-- thread_manager.c     POSIX thread creation with RT scheduling attributes
   |
-  +-- logger.c             Thread-safe, priority-inherit mutex-protected logging
+  +-- logger.c             Asynchronous ring-buffer logging (writer thread)
   |
   +-- config.h             All constants, data structures, tunables
 ```
@@ -215,12 +215,12 @@ scripts/ci-local.sh --no-pi              # QNX build only
 scripts/ci-local.sh --pi qnxuser@<PI_IP> --seconds 120
 ```
 
-Must run from a clean checkout of a commit that's on GitHub (it refuses otherwise). Setup-specific settings come from `local.env`
-(see `local.env.example`), and the pass limits are in `scripts/ci-thresholds.env`.
+It must run from a clean checkout of a commit that's on GitHub, and refuses otherwise. Setup-specific
+settings come from `local.env` (see `local.env.example`), and the pass limits are in
+`scripts/ci-thresholds.env`.
 
 | Status | Success means | Error means |
 | --- | --- | --- |
-| `host` | every hosted job passed | at least one hosted job failed |
 | `qnx/build` | `scripts/qnx-build.sh clean` built the binary (size and warning count in the description) | `ci-local.sh` was interrupted |
 | `pi/smoke` | the app ran on the Pi with no ERROR lines, a clean shutdown, enough completed scans at the period it logged, logged wake latency with p99 under the limit, and at least one AP (`scripts/smoke-check.py`) | the Pi was unreachable, or the run timed out or didn't come back complete, which isn't a failed build |
 
@@ -235,7 +235,7 @@ exits:
 posted to GitHub
 - `130` when interrupted, and with gh's status when publishing a release fails.
 
-Note: `pi/smoke` is reported but not required, so a merge doesn't wait on the Pi being plugged in.
+`pi/smoke` is reported but not required, so a merge doesn't wait on the Pi being plugged in.
 
 ### Releases
 
@@ -283,12 +283,17 @@ result by eye before committing it.
 ├── .github/                          Hosted CI (host.yml, codeql.yml) and Dependabot
 ├── local.env.example                 Template for setup-specific settings (local.env)
 ├── CHANGELOG.md                      Changes per release
+├── LICENSE                           Apache License 2.0
+├── NOTICE                            Copyright notice
 ├── scripts/
 │   ├── qnx-build.sh                  Cross-compile in the container
 │   ├── deploy.sh                     Copy binary (+ libwpactrl) and launcher to the Pi
 │   ├── host-test.sh                  Build and run the host unit tests
 │   ├── ci-local.sh                   QNX build + Pi smoke run, posted as commit statuses
+│   ├── ci-thresholds.env             Smoke-run pass limits
+│   ├── local-env.sh                  Loads local.env, validates setup values
 │   ├── measure-timing.sh             Timing capture on the Pi (runs measure-remote.sh there)
+│   ├── measure-remote.sh             The capture itself, run on the Pi
 │   ├── analyze-timing.py             Timing statistics from analyzer logs
 │   ├── smoke-check.py                Pass/fail verdict for a smoke-run log
 │   └── anonymize.py                  Anonymize captures before committing them as fixtures
@@ -304,14 +309,14 @@ result by eye before committing it.
 │   └── logger.h                      Logging API
 │
 ├── src/
-│   ├── main.c                        Entry point, CLI (-i/-c), orchestration
+│   ├── main.c                        Entry point, CLI, orchestration
 │   ├── wifi_scanner.c                wpa_ctrl-based Wi-Fi scanning
 │   ├── channel_analyzer.c            Channel scoring and ranking
 │   ├── regdomain.c                   Built-in CA / US / world tables
 │   ├── scan_parse.c                  SCAN_RESULTS rows -> scan entries
 │   ├── schedule.c                    Next wake time and skipped slots
 │   ├── thread_manager.c              POSIX RT thread management
-│   └── logger.c                      Thread-safe logging
+│   └── logger.c                      Asynchronous ring-buffer logging
 │
 ├── tests/                            Host unit tests, the fake libwpactrl, fixtures
 └── README.md                         This file
@@ -324,14 +329,13 @@ These practices are documented in code comments throughout the project:
 
 | Practice                   | Where                              | Why                                        |
 | -------------------------- | ---------------------------------- | ------------------------------------------ |
-| No malloc in RT paths      | wifi_scanner.c, channel_analyzer.c | Deterministic timing (malloc can block)     |
+| No malloc in RT paths      | wifi_scanner.c, scan_parse.c, channel_analyzer.c | Deterministic timing (malloc can block) |
 | PTHREAD_PRIO_INHERIT       | logger.c, main.c                   | Prevents priority inversion                |
 | PTHREAD_EXPLICIT_SCHED     | thread_manager.c                   | Ensures threads get the attributes they are set with |
 | clock_nanosleep(TIMER_ABSTIME) | wifi_scanner.c                 | Fixed-rate, drift-free scan schedule with overrun detection |
 | poll() on wpa_ctrl fd      | wifi_scanner.c                     | Event-driven scan completion, no polling quantization |
 | sigwait() pattern          | main.c                             | Safe signal handling in multithreaded apps |
 | Reentrant in-place parsing | scan_parse.c (`next_field`)        | Thread-safe, no allocation, keeps empty fields (hidden SSIDs) |
-| Check all return values    | All files                          | Robust error handling for RTOS reliability |
 
 
 ## Extending the Project
@@ -366,7 +370,7 @@ commercial development or products.
 **Prebuilt binaries.** Binaries attached to GitHub Releases are built with a non-commercial QNX
 license. That license allows sharing them only as demonstrations for non-commercial evaluation,
 with the recipient accepting its demonstration EULA, so each release carries that EULA as
-`QNX-DEMO-EULA.txt`. The releases are not meant for redistribution or commercially use, build your own under your
-own QNX license instead for those purposes. To publish releases, set `WSA_QNX_DEMO_EULA` in `local.env` to a text copy
-of the demonstration EULA (Exhibit B of the QNX Development License, Non-Commercial); see
+`QNX-DEMO-EULA.txt`. They aren't meant for redistribution or commercial use; for that, build your own
+under your own QNX license. To publish releases, set `WSA_QNX_DEMO_EULA` in `local.env` to a text
+copy of the demonstration EULA (Exhibit B of the QNX Development License, Non-Commercial); see
 `local.env.example`.
