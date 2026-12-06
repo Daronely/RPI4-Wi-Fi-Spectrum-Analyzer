@@ -243,7 +243,9 @@ Tag `main` with `vX.Y.Z`, equal to `project(VERSION)` in `CMakeLists.txt`, add a
 to `CHANGELOG.md`, and push both. Then `scripts/ci-local.sh --release` builds the binary for that tag
 and attaches it to the GitHub Release as `wifi_spectrum_analyzer-vX.Y.Z-qnx800-aarch64le`, with the
 changelog section as its notes, and attaches the QNX demonstration EULA beside it (see
-[License](#license)). It publishes only a binary whose `pi/smoke` passed (or with `--no-pi`).
+[License](#license)). It publishes only a binary whose `pi/smoke` passed (or with `--no-pi`), and
+stops when the tag isn't the version it built. A release that already exists gets the notes and
+assets replaced.
 
 Add `--dry-run` to try any of this without touching GitHub: everything is built and run, but no
 status is posted and nothing is published. The script prints what it would post and leaves the

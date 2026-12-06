@@ -7,8 +7,10 @@
 #     --no-pi       build only, and post nothing for pi/smoke
 #     --pi HOST     the Pi as user@host (default: WSA_PI from local.env)
 #     --seconds N   length of the smoke run, at least 10 (default: 60)
-#     --release     when HEAD is a pushed vX.Y.Z tag, attach the QNX binary to
-#                   that GitHub Release, with its CHANGELOG.md section as notes.
+#     --release     when HEAD is a pushed vX.Y.Z tag and X.Y.Z is the built
+#                   project(VERSION), attach the QNX binary to that GitHub
+#                   Release, with its CHANGELOG.md section as notes (they
+#                   replace an existing release's notes).
 #                   The QNX non-commercial license allows handing out binaries
 #                   only as demonstrations whose users accept the license's
 #                   demonstration EULA (Exhibit B), so the EULA text is
@@ -79,7 +81,9 @@ case "$RUN_SECS" in ''|*[!0-9]*|0?*) die "--seconds must be a whole number witho
 [ "$NO_PI" = 1 ] || wsa_require_pi "$PI_ARG"
 
 # --- Refuse to run when the statuses couldn't describe HEAD --------------------
-# Untracked files are allowed: the build only uses files CMakeLists.txt names.
+# Untracked files are allowed outside the build inputs; inside them, one could
+# be built (a header on the include path) without being in the commit, even
+# if git ignores it.
 # A dry run posts nothing, so what GitHub has only warrants a warning there.
 github_needs() {  # message
     if [ "$DRY_RUN" = 1 ]; then
@@ -90,6 +94,8 @@ github_needs() {  # message
 }
 [ -z "$(git status --porcelain --untracked-files=no)" ] \
     || die "uncommitted changes: commit or stash first (statuses are posted on HEAD's SHA)"
+UNTRACKED="$(git ls-files --others -- CMakeLists.txt PreLoad.cmake cmake src include docker)"
+[ -z "$UNTRACKED" ] || die "untracked build input ${UNTRACKED//$'\n'/, }: commit or remove it first"
 gh auth status >/dev/null 2>&1 || github_needs "gh isn't logged in: run 'gh auth login'"
 SHA="$(git rev-parse HEAD)"
 [ -n "$(git branch -r --contains "$SHA" 2>/dev/null)" ] \
@@ -106,7 +112,8 @@ mkdir -p "$OUT"
 # run's for the same SHA go first, whichever way this run ends.
 rm -rf "$OUT/pi" "$OUT/deploy.txt" "$OUT/smoke.json" "$OUT/smoke-verdict.txt"
 
-# --release is checked before anything is built, so a bad tag fails fast.
+# The tag is checked before anything is built, so a bad tag fails fast; that
+# it names the built version can only be checked after the build.
 if [ "$RELEASE" = 1 ]; then
     TAG="$(git describe --exact-match --tags HEAD 2>/dev/null)" \
         || die "--release: HEAD isn't a tag"
@@ -248,6 +255,11 @@ if scripts/qnx-build.sh clean >"$OUT/qnx-build.txt" 2>&1; then
     size="$(wc -c <"$BIN" | tr -d ' ')"
     warnings="$(grep -c 'warning:' "$OUT/qnx-build.txt" || true)"
     post qnx/build success "$size bytes, $warnings warnings"
+    if [ "$RELEASE" = 1 ]; then
+        built="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build/qnx/CMakeCache.txt)"
+        [ "$built" = "${TAG#v}" ] \
+            || die "--release: tag $TAG but the build is version ${built:-unknown} (project(VERSION) in CMakeLists.txt)"
+    fi
 else
     tail -20 "$OUT/qnx-build.txt" >&2
     err="$(grep -i 'error' "$OUT/qnx-build.txt" | tail -1 || true)"
@@ -300,11 +312,14 @@ if [ "$RELEASE" = 1 ]; then
     cp "$BIN" "$ASSET"
     cp "$EULA" "$EULA_ASSET"
     if [ "$DRY_RUN" = 1 ]; then
-        echo ">> [dry run, not published] would run one of:"
+        echo ">> [dry run, not published] would run, for a new release:"
         echo "     gh release create $TAG $ASSET_NAME QNX-DEMO-EULA.txt --verify-tag --title $TAG --notes-file release-notes.md"
-        echo "     gh release upload $TAG $ASSET_NAME QNX-DEMO-EULA.txt --clobber   (if the release exists)"
+        echo "   or, if the release exists:"
+        echo "     gh release edit $TAG --notes-file release-notes.md"
+        echo "     gh release upload $TAG $ASSET_NAME QNX-DEMO-EULA.txt --clobber"
         echo ">> Assets and notes: $OUT"
     elif gh release view "$TAG" >/dev/null 2>&1; then
+        gh release edit "$TAG" --notes-file "$NOTES" >/dev/null
         gh release upload "$TAG" "$ASSET" "$EULA_ASSET" --clobber
     else
         gh release create "$TAG" "$ASSET" "$EULA_ASSET" --verify-tag --title "$TAG" \

@@ -37,6 +37,7 @@ GRACE = 2
 QNX_BUILD = """#!/bin/sh
 [ "$*" = clean ] || { echo "qnx-build.sh called with '$*'"; exit 9; }
 mkdir -p build/qnx && printf binary >build/qnx/wifi_spectrum_analyzer
+echo "CMAKE_PROJECT_VERSION:STATIC=${STUB_VERSION:-0.2.0}" >build/qnx/CMakeCache.txt
 """
 DEPLOY = """#!/bin/sh
 echo "$#:$*" >>"$STUB_LOG/deploy-args.txt"
@@ -89,10 +90,16 @@ esac
 # gh: logged in, finds the repo, and accepts a well-formed status post
 # (POST, every field as an -f pair) unless its state is STUB_GH_REJECT. Each
 # post is logged as tab-separated endpoint, context, state and description.
+# Release commands are logged to releases.txt; the release exists when
+# STUB_RELEASE_EXISTS is set.
 GH = """#!/bin/sh
 case "$1" in
   auth) exit 0 ;;
   repo) echo owner/repo; exit 0 ;;
+  release)
+    echo "$*" >>"$STUB_LOG/releases.txt"
+    [ "$2" != view ] || [ -n "$STUB_RELEASE_EXISTS" ]
+    exit ;;
   api) ;;
   *) exit 1 ;;
 esac
@@ -172,6 +179,9 @@ class CiLocalTest(unittest.TestCase):
         write(os.path.join(self.repo, "scripts", "measure-timing.sh"), MEASURE)
         self.edit_line("scripts/ci-thresholds.env", "CI_PI_OVERHEAD=240", f"CI_PI_OVERHEAD={OVERHEAD}")
         self.edit_line("scripts/ci-local.sh", "TIMEOUT_GRACE=30", f"TIMEOUT_GRACE={GRACE}")
+        write(os.path.join(self.repo, "CHANGELOG.md"), "## [9.9.9]\n\n- Later\n\n## [0.2.0]\n\n- First\n", 0o644)
+        self.eula = os.path.join(self.dir, "eula.txt")
+        write(self.eula, "EULA\n", 0o644)
         write(os.path.join(self.stubs, "gh"), GH)
         write(os.path.join(self.stubs, "ssh"), SSH)
         self.git("init", "-q")
@@ -231,6 +241,14 @@ class CiLocalTest(unittest.TestCase):
             out, _ = p.communicate()
             self.fail(f"ci-local.sh ran over {timeout}s:\n{out}")
         return p.returncode, out, time.time()
+
+    def tag_pushed(self, tag):
+        """Tag HEAD and push the tag to a bare origin, so ls-remote finds it."""
+        origin = os.path.join(self.dir, "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", origin], check=True, env=clean_env())
+        self.git("remote", "add", "origin", origin)
+        self.git("tag", tag)
+        self.git("push", "-q", "origin", tag)
 
     def read_lines(self, name):
         """The lines of a stub log, or [] if the stub never wrote it."""
@@ -392,6 +410,50 @@ class CiLocalTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.posts(), [])
         self.assertIn("[dry run, not posted] pi/smoke: success", out)
+
+    def test_release_of_a_tag_other_than_the_built_version_is_refused(self):
+        self.git("tag", "v9.9.9")
+        rc, out, _ = self.run_ci("--dry-run", "--no-pi", "--release", WSA_QNX_DEMO_EULA=self.eula)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("tag v9.9.9 but the build is version 0.2.0", out)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "wifi_spectrum_analyzer-v9.9.9-qnx800-aarch64le")))
+        rc, out, _ = self.run_ci("--dry-run", "--no-pi", "--release", WSA_QNX_DEMO_EULA=self.eula,
+                                 STUB_VERSION="9.9.9")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.exists(os.path.join(self.out, "wifi_spectrum_analyzer-v9.9.9-qnx800-aarch64le")))
+
+    def test_release_that_exists_gets_the_notes_then_the_assets(self):
+        self.tag_pushed("v0.2.0")
+        rc, out, _ = self.run_ci("--no-pi", "--release", WSA_QNX_DEMO_EULA=self.eula, STUB_RELEASE_EXISTS="1")
+        self.assertEqual(rc, 0, out)
+        notes = os.path.join(self.out, "release-notes.md")
+        asset = os.path.join(self.out, "wifi_spectrum_analyzer-v0.2.0-qnx800-aarch64le")
+        eula = os.path.join(self.out, "QNX-DEMO-EULA.txt")
+        self.assertEqual(self.read_lines("releases.txt"), [
+            "release view v0.2.0",
+            f"release edit v0.2.0 --notes-file {notes}",
+            f"release upload v0.2.0 {asset} {eula} --clobber"])
+        with open(notes) as f:
+            self.assertTrue(f.read().startswith("\n- First\n"))
+
+    def test_untracked_file_is_refused_only_among_build_inputs(self):
+        write(os.path.join(self.repo, "notes.txt"), "scratch\n", 0o644)
+        rc, out, _ = self.run_ci("--no-pi")
+        self.assertEqual(rc, 0, out)
+        os.remove(os.path.join(self.logs, "posts.txt"))
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
+            f.write("x.h\n")                                  # ignored still counts
+        for rel in ("CMakeLists.txt", "PreLoad.cmake", "cmake/x.cmake", "src/x.h",
+                    "include/sub/x.h", "docker/x"):
+            with self.subTest(rel):
+                path = os.path.join(self.repo, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                write(path, "", 0o644)
+                rc, out, _ = self.run_ci("--no-pi")
+                os.remove(path)
+                self.assertEqual(rc, 1)
+                self.assertIn(f"untracked build input {rel}:", out)
+                self.assertEqual(self.posts(), [])
 
     def test_seconds_with_a_leading_zero_is_refused(self):
         rc, out, _ = self.run_ci("--no-pi", "--seconds", "018")
