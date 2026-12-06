@@ -261,7 +261,10 @@ scripts/anonymize.py log  run.log  tests/fixtures/timing/<name>.txt
 ```
 
 BSSIDs and MACs become `02:00:00:xx:xx:xx` and SSIDs become `net-NN`, numbered in first-seen order,
-and the same input always gives the same output. Check the result by eye before committing it.
+and the same input always gives the same output. In a log, SSIDs quoted inside event lines are
+replaced too: `ssid="..."`, `SSID "..."`, `SSID='...'` and `SSID '...'`, in any letter case and also
+after a word ending in `ssid` (`previous-ssid='...'`). Other forms aren't recognized, so check the
+result by eye before committing it.
 
 ## Project Structure
 
