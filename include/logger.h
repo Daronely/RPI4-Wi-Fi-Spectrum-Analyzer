@@ -69,10 +69,7 @@ void logger_log(log_level_t level, const char *file, int line,
  * Convenience macros
  * ------------------------------------------------------------------------- */
 
-/* Variadic with no named format, so a call with no arguments after the literal
- * (LOG_ERR("literal")) is valid C99 and does not raise the pedantic warning
- * "ISO C99 requires at least one argument for the ... in a variadic macro".
- * ##__VA_ARGS__ only hid that on GNU compilers. */
+/* No named fmt, so LOG_ERR("literal") stays valid ISO C under -Wpedantic. */
 #define LOG_DBG(...) \
     logger_log(LOG_DEBUG, __FILE__, __LINE__, __VA_ARGS__)
 

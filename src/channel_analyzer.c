@@ -136,7 +136,6 @@ static const channel_info_t channels_5ghz[] = {
     { 165, 5825, BAND_5_GHZ },
 };
 
-
 #define NUM_CHANNELS_2_4GHZ  (sizeof(channels_2_4ghz) / sizeof(channels_2_4ghz[0]))
 #define NUM_CHANNELS_5GHZ    (sizeof(channels_5ghz)   / sizeof(channels_5ghz[0]))
 
